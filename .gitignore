@@ -1,6 +1,7 @@
 env/
 data/
 out/
+hallazgos/
 *.pth
 *.log
 __pycache__/
