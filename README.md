@@ -124,11 +124,15 @@ Corrupciones aplicadas con probabilidad $p=0.70$:
 
 #### 2.4.2 Baseline: ResNet18 + Noise Augmentation
 
-Entrenado end-to-end (solo clasificador, backbone congelado) con las mismas corrupciones aplicadas a cada batch:
+Entrenado con backbone ResNet18 congelado, clasificador lineal optimizado y la misma función de corrupción sintética aplicada a cada batch de entrenamiento:
 
 $$\mathcal{L}_{\text{baseline}} = \text{CE}(\text{model}(\text{corrupt}(x)), y)$$
 
 Optimizador: AdamW ($lr=10^{-3}$, $wd=10^{-4}$), ReduceLROnPlateau, Early Stop (patience=3).
+
+#### 2.4.2b Ablación: ResNet18 Transfer Baseline
+
+El protocolo crítico incluye además `resnet18_transfer_baseline`: la misma ResNet18 pre-entrenada y el mismo clasificador lineal, pero con fine-tuning del backbone a bajo learning rate (`lr_backbone=1e-5`, `lr_head=1e-4` por defecto) y las mismas corrupciones de entrenamiento. Esta ablación contrasta directamente la decisión de mantener congelado el backbone frente al estándar práctico de transfer learning; también puede cambiarse a `resnet_transfer_train_mode='layer4'` para descongelar solo el último bloque.
 
 #### 2.4.3 DeMemte: Entrenamiento en Dos Fases
 

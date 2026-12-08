@@ -1,0 +1,422 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{geometry}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{url}
+
+\geometry{margin=2.4cm}
+\hypersetup{colorlinks=true, linkcolor=blue, urlcolor=blue}
+\renewcommand{\arraystretch}{1.12}
+
+\title{\textbf{DeMemteAttractor E5 bajo evaluación crítica: memoria atractora, compuerta anti-pareidolia y baselines de robustez}}
+\author{Christian Borasino}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Este informe actualiza el paper a partir de los artefactos guardados en
+\path{notebooks/*/out}. La evaluación actual ya no sostiene que DeMemte E5 sea
+el mejor modelo absoluto en precisión: los baselines con fine-tuning completo de
+ResNet18 superan a E5 tanto en datos limpios como corruptos. El aporte que sí
+queda respaldado es más acotado y más interesante metodológicamente: E5 mejora
+ampliamente sobre una ResNet18 congelada con linear probe, introduce una
+intervención memorística medible mediante un gate, y mantiene tasas muy bajas de
+cambios dañinos y pareidolia. En el notebook 02, E5 obtiene 0.8118 de precisión
+limpia y 0.5213 de precisión corrupta promedio, con 0.0046 de cambios dañinos y
+0.0003 de pareidolia. Sin embargo, una ResNet18 fine-tuned con augmentación del
+notebook 01 alcanza 0.8792/0.5781, y la condición de fine-tuning agresivo del
+notebook 04 alcanza 0.8956/0.6835. La conclusión se reformula: DeMemte E5 es una
+arquitectura de memoria selectiva y auditable, no el estado del arte del conjunto
+experimental actual.
+\end{abstract}
+
+\section{Introducción}
+
+Los notebooks actuales organizan el proyecto en cuatro bloques experimentales:
+\begin{enumerate}
+    \item \path{notebooks/01_baseline}: dos baselines ResNet18, uno congelado
+    con linear probe y otro fine-tuned con augmentación por corrupciones.
+    \item \path{notebooks/02_e5_winner}: reproducción de la variante
+    \texttt{e5\_combined\_dropout\_ood\_tau\_150}.
+    \item \path{notebooks/03_ablations}: ocho variantes críticas para aislar el
+    efecto de OOD, familiaridad, anti-pareidolia, VQ, atractor y backbone.
+    \item \path{notebooks/04_finetune_vs_frozen}: comparación narrativa entre
+    fine-tuning completo con corrupciones agresivas y E5 con backbone congelado.
+\end{enumerate}
+
+El objetivo original de DeMemteAttractor era usar memoria latente para recuperar
+representaciones dañadas sin caer en intervenciones agresivas. La hipótesis de
+trabajo sigue siendo válida como pregunta experimental: una memoria puede ayudar
+si se abre ante perturbaciones recuperables y se cierra cuando la entrada se
+aleja del dominio familiar. Lo que cambia con los resultados actuales es la
+lectura de magnitud. Frente a baselines congelados, E5 es fuerte; frente a
+ResNet18 entrenadas de extremo a extremo con corrupciones, E5 queda por debajo.
+
+\section{Método}
+
+\subsection{Datos y protocolo}
+
+Todos los notebooks usan \texttt{Flowers102}. El protocolo por defecto es
+\texttt{historical\_trainval\_resplit}: se concatenan los splits oficiales
+\texttt{train} y \texttt{val}, y luego se vuelven a dividir con
+\texttt{StratifiedShuffleSplit}, \texttt{val\_ratio=0.2} y semilla 42. El split
+\texttt{test} oficial queda intacto para la evaluación final. Las imágenes se
+redimensionan a $224\times224$ y se normalizan con estadísticas ImageNet. En
+entrenamiento se usan \texttt{RandomHorizontalFlip} y \texttt{ColorJitter}.
+
+La suite de evaluación es determinista y contiene cuatro corrupciones con tres
+severidades cada una:
+\begin{table}[htbp]
+\centering
+\begin{tabular}{ll}
+\toprule
+Corrupción & Severidades \\
+\midrule
+\texttt{gaussian\_noise} & 0.5, 1.0, 1.5 \\
+\texttt{pixel\_mask} & 0.25, 0.5, 0.75 \\
+\texttt{cutout} & 0.2, 0.35, 0.5 \\
+\texttt{blur} & 0.35, 0.6, 0.85 \\
+\bottomrule
+\end{tabular}
+\caption{Suite estricta de evaluación usada por los notebooks.}
+\label{tab:corruptions}
+\end{table}
+
+\subsection{Baselines ResNet18}
+
+El notebook 01 define dos condiciones. La primera congela una ResNet18
+preentrenada en ImageNet y entrena solo la cabeza lineal. La segunda permite
+fine-tuning completo del backbone. Ambas usan una agenda de tres fases:
+\textit{warmup} limpio de 3 épocas, entrenamiento corrupto de 6 épocas con
+probabilidad 0.7 y refinamiento conjunto de 10 épocas.
+
+El notebook 04 introduce una condición adicional de ResNet18 fine-tuned con
+corrupciones más agresivas: \texttt{train\_corrupt\_prob=0.85}, 2 épocas de
+warmup, 8 corruptas y 12 conjuntas. Esta condición no es el mismo baseline del
+notebook 01; se reporta por separado.
+
+\subsection{Arquitectura DeMemte E5}
+
+E5 combina una ResNet18 congelada, una memoria vector-cuantizada, un atractor
+residual y una compuerta adaptativa. El backbone produce features espaciales de
+512 canales. Un proyector $1\times1$ las lleva a dimensión latente 128, el
+cuantizador VQ usa 1024 embeddings, y un desproyector $1\times1$ vuelve al
+espacio de 512 canales.
+
+El atractor residual opera token a token con un MLP
+$128 \rightarrow 512 \rightarrow 128$ y activación \texttt{GELU}. En vez de
+reemplazar el latente, aprende una corrección:
+\[
+\Delta = z_{\text{completed}} - \operatorname{stopgrad}(z),
+\qquad
+z_{\text{final}} = z + g\Delta.
+\]
+
+La compuerta $g$ combina cuatro señales: incertidumbre del clasificador auxiliar,
+familiaridad derivada del error VQ, conflicto de asignación en el codebook y
+riesgo OOD. En la configuración E5:
+\[
+\texttt{ood\_tau}=1.5,\quad \texttt{ood\_beta}=8.0,\quad
+\texttt{familiarity\_width}=0.5,
+\]
+\[
+\texttt{gate\_dropout}=0.1,\quad \texttt{lr\_gate}=10^{-4},\quad
+\texttt{gate\_prior\_floor}=0.02.
+\]
+
+La forma funcional del gate es:
+\[
+\text{gate\_prior}
+= \text{uncertainty}\cdot \text{familiarity}\cdot(1-\text{ood\_risk}),
+\]
+\[
+g = floor + (1-floor)\cdot \text{gate\_prior}\cdot \text{gate\_raw}.
+\]
+Esta factorización vuelve auditable la intervención: si la familiaridad cae o el
+riesgo OOD sube, la memoria puede cerrarse aunque el MLP produzca un
+\texttt{gate\_raw} alto.
+
+\subsection{Entrenamiento de E5}
+
+E5 mantiene tres fases. La fase 1 preentrena el latente con masking de features
+de 35\% y pérdidas de reconstrucción, VQ y SigReg. La fase 2 congela la memoria
+latente y entrena atractor, gate y clasificadores sobre datos limpios y
+corruptos. La fase 3 hace fine-tuning conjunto limpio+corrupto con denoising,
+VQ, regularización del gate, SigReg y pérdida anti-pareidolia.
+
+La pérdida anti-pareidolia penaliza gate alto cuando la familiaridad es baja y
+gate alto en casos donde el clasificador auxiliar acierta pero la salida final
+se equivoca. En E5, \texttt{phase3\_memory\_grad\_mode=full},
+\texttt{phase3\_lock\_familiarity=True} y el backbone permanece congelado.
+
+\section{Métricas}
+
+Además de precisión limpia y corrupta promedio, los notebooks guardan métricas
+de calibración y seguridad. Para baselines se reportan ECE, NLL y Brier. Para
+E5 y variantes DeMemte se agregan precisión del clasificador auxiliar, tasa de
+cambio de predicción, cambios beneficiosos, cambios dañinos, pareidolia y
+estadísticos del gate.
+
+La tasa de pareidolia se computa como la fracción de ejemplos donde el gate es
+mayor que 0.5, el clasificador auxiliar acierta y la salida final falla. Esta
+definición es estricta: no mide cualquier error, sino errores inducidos bajo
+intervención fuerte.
+
+\section{Resultados}
+
+\subsection{Baselines y E5}
+
+La Tabla~\ref{tab:main_results} resume los resultados principales de los
+artefactos actuales. La lectura central es clara: E5 mejora al baseline congelado
+por 24.98 puntos en limpio y 22.94 puntos en corrupto promedio, pero no alcanza a
+la ResNet18 fine-tuned.
+
+\begin{table}[htbp]
+\centering
+\scriptsize
+\begin{tabular}{lrrrrrr}
+\toprule
+Modelo & Clean & Corrupt & Gauss & Mask & Cutout & Blur \\
+\midrule
+ResNet18 frozen LP & 0.5620 & 0.2919 & 0.1440 & 0.1126 & 0.4640 & 0.4470 \\
+ResNet18 FT + aug & \textbf{0.8792} & \textbf{0.5781} & \textbf{0.3962} & 0.3060 & \textbf{0.7954} & \textbf{0.8148} \\
+DeMemte E5 & 0.8118 & 0.5213 & 0.3396 & \textbf{0.3157} & 0.7044 & 0.7254 \\
+\bottomrule
+\end{tabular}
+\caption{Resultados del notebook 01 y notebook 02. El promedio corrupto es el promedio por tipo de corrupción, no por muestra individual.}
+\label{tab:main_results}
+\end{table}
+
+La calibración también favorece a los modelos fine-tuned. E5 obtiene
+\texttt{ECE\_clean=0.3592} y \texttt{ECE\_corrupt\_avg=0.2611}; la ResNet18
+fine-tuned con augmentación obtiene 0.1720 y 0.1671. El baseline congelado es
+peor en limpio, con 0.4660, pero su ECE corrupto de 0.2251 queda por debajo del
+de E5. Por tanto, la memoria de E5 aumenta exactitud frente al frozen probe, pero
+no soluciona calibración.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.95\linewidth]{notebooks/01_baseline/out/plots/baseline_robustness_curves.png}
+\caption{Curvas de robustez de los baselines ResNet18 del notebook 01.}
+\label{fig:baseline_curves}
+\end{figure}
+
+\subsection{Comportamiento del gate en E5}
+
+El notebook 02 muestra que E5 usa un gate moderado en limpio
+($\overline{g}=0.2348$) y lo reduce con ruido gaussiano severo. La Tabla
+\ref{tab:e5_curves} resume las curvas por severidad.
+
+\begin{longtable}{lrrrrr}
+\caption{Curvas principales de E5 desde \texttt{signal\_curves.csv}.}
+\label{tab:e5_curves}\\
+\toprule
+Condición & Severidad & Acc & Gate & Familiarity & OOD risk \\
+\midrule
+\endfirsthead
+\toprule
+Condición & Severidad & Acc & Gate & Familiarity & OOD risk \\
+\midrule
+\endhead
+clean & 0.00 & 0.8118 & 0.2348 & 0.4399 & 0.0721 \\
+gaussian\_noise & 0.50 & 0.5531 & 0.2270 & 0.4254 & 0.0482 \\
+gaussian\_noise & 1.00 & 0.3381 & 0.1674 & 0.3054 & 0.0122 \\
+gaussian\_noise & 1.50 & 0.1275 & 0.1002 & 0.1686 & 0.0016 \\
+pixel\_mask & 0.25 & 0.4716 & 0.1824 & 0.3357 & 0.0487 \\
+pixel\_mask & 0.50 & 0.3319 & 0.1669 & 0.3037 & 0.0319 \\
+pixel\_mask & 0.75 & 0.1436 & 0.1762 & 0.3239 & 0.0138 \\
+cutout & 0.20 & 0.7964 & 0.2286 & 0.4273 & 0.0556 \\
+cutout & 0.35 & 0.7294 & 0.1936 & 0.3561 & 0.0307 \\
+cutout & 0.50 & 0.5874 & 0.1545 & 0.2771 & 0.0129 \\
+blur & 0.35 & 0.7944 & 0.2297 & 0.4303 & 0.0907 \\
+blur & 0.60 & 0.7440 & 0.2257 & 0.4219 & 0.0854 \\
+blur & 0.85 & 0.6377 & 0.2193 & 0.4080 & 0.0548 \\
+\bottomrule
+\end{longtable}
+
+Hay dos patrones relevantes. Primero, blur conserva gate alto y accuracy alta:
+en severidad 0.85 la precisión todavía es 0.6377. Segundo, gaussian noise pierde
+accuracy más rápido y el gate cae de 0.2270 a 0.1002. Esto respalda la idea de
+intervención selectiva, aunque la señal \texttt{ood\_risk} guardada cae con la
+severidad en estos artefactos; el cierre efectivo parece estar explicado más por
+familiaridad y prior que por una subida directa de OOD risk.
+
+En seguridad de intervención, E5 reporta:
+\[
+\texttt{beneficial\_changes}=0.5172,\quad
+\texttt{harmful\_changes}=0.0046,\quad
+\texttt{pareidolia\_rate}=0.0003.
+\]
+El resultado sugiere que la memoria cambia casi siempre la predicción
+(\texttt{pred\_change\_rate}=0.9935), pero rara vez convierte aciertos del
+auxiliar en errores finales.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.95\linewidth]{notebooks/02_e5_winner/out/gate_plots/gate_and_robustness.png}
+\caption{Respuesta del gate y robustez de E5 por corrupción y severidad.}
+\label{fig:e5_gate}
+\end{figure}
+
+\subsection{Ablaciones críticas}
+
+La Tabla~\ref{tab:ablations} muestra que las ablaciones actuales tensionan la
+narrativa original. E5 no es la mejor variante por precisión corrupta promedio:
+el transfer baseline alcanza 0.5488, y las ablaciones sin anti-pareidolia y sin
+OOD quedan en 0.5319 y 0.5310. E5 queda en 0.5213.
+
+\begin{table}[htbp]
+\centering
+\scriptsize
+\begin{tabular}{lrrrrrr}
+\toprule
+Variante & Clean & Corrupt & Gauss & Mask & Cutout & Blur \\
+\midrule
+ResNet18 transfer baseline & 0.8144 & \textbf{0.5488} & \textbf{0.3867} & 0.3134 & \textbf{0.7471} & \textbf{0.7480} \\
+No anti-pareidolia & 0.8216 & 0.5319 & 0.3532 & \textbf{0.3364} & 0.7111 & 0.7271 \\
+No OOD & 0.8157 & 0.5310 & 0.3622 & 0.3301 & 0.7020 & 0.7297 \\
+E5 completo & 0.8118 & 0.5213 & 0.3396 & 0.3157 & 0.7044 & 0.7254 \\
+Partial unfreeze backbone & \textbf{0.8608} & 0.5180 & 0.2770 & 0.2204 & 0.7643 & 0.8104 \\
+No familiarity & 0.7977 & 0.5141 & 0.3354 & 0.3032 & 0.7047 & 0.7130 \\
+Attractor disabled & 0.8026 & 0.5134 & 0.3309 & 0.3064 & 0.6984 & 0.7179 \\
+Freeze VQ Phase 3 & 0.4882 & 0.2410 & 0.1266 & 0.1168 & 0.3288 & 0.3916 \\
+\bottomrule
+\end{tabular}
+\caption{Ablaciones desde \texttt{ablation\_summary.csv}.}
+\label{tab:ablations}
+\end{table}
+
+Los principales insights de ablación son:
+\begin{enumerate}
+    \item Congelar VQ en fase 3 es catastrófico: la precisión limpia cae a
+    0.4882 y la corrupta a 0.2410. La memoria latente necesita ajuste final.
+    \item Quitar anti-pareidolia mejora accuracy promedio, pero relaja el
+    objetivo de seguridad. Esto sugiere un trade-off explícito entre rendimiento
+    bruto y control de intervención.
+    \item Quitar OOD también mejora accuracy promedio. En estos artefactos, la
+    rama OOD actúa como regularizador conservador, no como maximizador de
+    precisión.
+    \item Desactivar el atractor apenas baja el promedio corrupto respecto de E5
+    (0.5134 vs. 0.5213). La ganancia atribuible al atractor existe, pero es
+    menor que la brecha frente a baselines fine-tuned.
+    \item Partial unfreeze mejora limpio, cutout y blur, pero empeora gaussian y
+    pixel mask. No es una mejora uniforme de robustez.
+\end{enumerate}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.95\linewidth]{notebooks/03_ablations/out/plots/ablations_clean_vs_corrupt.png}
+\caption{Comparación clean/corrupt de las variantes críticas.}
+\label{fig:ablations}
+\end{figure}
+
+\subsection{Fine-tuning completo vs. E5 congelado}
+
+El notebook 04 guarda una comparación adicional. Sus artefactos no coinciden con
+las métricas E5 del notebook 02: en \path{comparison_table.csv}, la condición
+\texttt{B\_dememte\_e5\_frozen} aparece con 0.7657 limpio y 0.4260 corrupto.
+Por consistencia, esta sección reporta esos resultados como una corrida
+almacenada independiente del notebook 04, no como reemplazo de la métrica E5 del
+notebook 02.
+
+\begin{table}[htbp]
+\centering
+\begin{tabular}{lrrrr}
+\toprule
+Condición & Clean & Corrupt & ECE clean & Gap clean-corrupt \\
+\midrule
+ResNet18 FT corruptivo & \textbf{0.8956} & \textbf{0.6835} & \textbf{0.0702} & 0.2121 \\
+DeMemte E5 frozen & 0.7657 & 0.4260 & 0.3925 & 0.3396 \\
+\bottomrule
+\end{tabular}
+\caption{Comparación guardada por el notebook 04.}
+\label{tab:ft_vs_frozen}
+\end{table}
+
+La tesis narrativa del notebook 04 esperaba que E5 rompiera el trade-off
+clean-corrupt. Los datos guardados muestran lo contrario: la ResNet18 fine-tuned
+agresiva domina a E5 en clean, corrupto promedio, calibración y gap
+clean-corrupt. En esta corrida, el enfoque estándar de entrenar todo el backbone
+con corrupciones es más fuerte que congelar el backbone y delegar corrección a
+memoria.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.95\linewidth]{notebooks/04_finetune_vs_frozen/out/plots/robustness_curves.png}
+\caption{Curvas por corrupción de la comparación fine-tune vs. E5 frozen.}
+\label{fig:ft_curves}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.72\linewidth]{notebooks/04_finetune_vs_frozen/out/plots/scatter_tradeoff.png}
+\caption{Scatter clean vs. corrupt del notebook 04.}
+\label{fig:scatter_tradeoff}
+\end{figure}
+
+\section{Discusión}
+
+Los resultados obligan a separar dos preguntas que antes estaban mezcladas. La
+primera es si DeMemte E5 vence a una ResNet18 congelada. La respuesta es sí:
+E5 sube de 0.5620 a 0.8118 en limpio y de 0.2919 a 0.5213 en corrupto promedio.
+La segunda es si E5 vence a baselines fuertes con fine-tuning completo. La
+respuesta actual es no.
+
+El valor de E5, por tanto, no está en ser la mejor curva accuracy/severidad del
+repositorio. Está en proponer un mecanismo de memoria con señales internas
+interpretables. El gate permite auditar cuándo la memoria interviene, cuánto
+interviene y cuántas veces esa intervención es dañina. Esa trazabilidad no la
+entrega una ResNet fine-tuned estándar.
+
+Las ablaciones sugieren que el diseño E5 está calibrado de forma conservadora.
+OOD y anti-pareidolia no maximizan accuracy en estos artefactos; reducen libertad
+de intervención. Si el objetivo del paper es robustez pura, esas piezas deben
+rejustificarse o retunearse. Si el objetivo es robustez con seguridad de
+intervención, entonces el paper debe reportar explícitamente el costo en
+accuracy frente a ablations que las eliminan.
+
+También aparece una señal metodológica delicada: el notebook 04 guarda un E5
+frozen con 0.7657/0.4260, mientras que el notebook 02 guarda E5 con
+0.8118/0.5213. Esto puede deberse a checkpoints o tiempos de ejecución no
+sincronizados. Para una versión final publicable, conviene regenerar todos los
+notebooks desde cero en orden 01--04, o congelar los checkpoints exactos y
+registrar hashes.
+
+\section{Limitaciones}
+
+Las conclusiones dependen de una sola semilla principal, 42. La suite corrupta es
+útil pero sintética; no mide shift real de dominio. La precisión promedio por
+corrupción puede ocultar diferencias fuertes entre severidades. Además, las
+métricas de gate no tienen equivalente directo en baselines sin memoria, por lo
+que la comparación de seguridad es interna a la familia DeMemte.
+
+Otra limitación es la calibración. E5 muestra ECE alto, especialmente en limpio.
+Si el gate se va a usar como mecanismo de decisión o rechazo, la calibración
+probabilística debería tratarse como objetivo de entrenamiento o post-proceso.
+
+\section{Conclusión}
+
+La actualización de resultados cambia la conclusión del paper. DeMemte E5 no es
+el ganador absoluto frente a ResNet18 fine-tuned con augmentación: el baseline
+fine-tuned del notebook 01 alcanza 0.8792/0.5781 y la condición agresiva del
+notebook 04 alcanza 0.8956/0.6835. E5 alcanza 0.8118/0.5213 en el notebook 02.
+
+La contribución defendible es otra: E5 demuestra que una ResNet18 congelada puede
+ganar mucha robustez mediante una memoria VQ con atractor residual y compuerta
+adaptativa, manteniendo muy baja la pareidolia medida. El modelo es menos fuerte
+que el fine-tuning completo, pero más auditable. Una versión madura del trabajo
+debería presentar E5 como arquitectura de intervención selectiva y seguridad
+memorística, no como reemplazo directo de baselines entrenados end-to-end.
+
+\end{document}

@@ -26,3 +26,9 @@ build/
 *.bak
 *.tmp
 *.swp
+# LaTeX build artifacts
+*.aux
+*.fdb_latexmk
+*.fls
+*.out
+*.synctex.gz
