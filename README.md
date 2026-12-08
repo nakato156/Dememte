@@ -22,6 +22,45 @@ Reference paper:
 - Local PDF: `papers/Quantization_With_Self-Attention_for_Quality-Independent_Representation_Learning_CVPR_2023.pdf`
 - Official CVF page: https://openaccess.thecvf.com/content/CVPR2023/html/Yang_Vector_Quantization_With_Self-Attention_for_Quality-Independent_Representation_Learning_CVPR_2023_paper.html
 
+## Latest results: retrieval memory and calibration (E10–E15)
+
+On top of the frozen VQSA model, the latest experiments add a **retrieval memory that votes
+at the logits**: `logits = logits_base + alpha * logits_cache`, with a cache of clean
+training `z_pool` keys (Tip-Adapter style). No model parameters are updated.
+
+Corrupted / shifted accuracy (mean over corruptions), α = 1.0 (E15):
+
+| Domain | Source (frozen) | + Retrieval |
+|---|---:|---:|
+| Flowers-102-C | 0.503 | **0.532** |
+| CIFAR-100-C | 0.425 | **0.435** |
+| CIFAR-10-C | 0.665 | 0.653 (hurts) |
+| ImageNet-R | 0.232 | **0.252** |
+| ImageNet-C | 0.217 | **0.241** |
+
+Retrieval worsens calibration; **temperature scaling** fitted on clean validation recovers it
+without changing predictions (corrupted ECE, Flowers: 0.091 source → 0.133 retrieval → **0.046**
+retrieval + temperature; ImageNet-C: 0.147 → 0.188 → **0.031**).
+
+Caveats:
+
+- Gains are relative to the **frozen** model. A ResNet18 fully fine-tuned with corruption
+  augmentation reaches 0.578 on Flowers-102-C, above retrieval (0.533).
+- On CIFAR-10 (strong base, coarse classes) retrieval is neutral or harmful at every severity.
+- E10 (latent associative/Hopfield memory) was mechanically alive but neutral in accuracy
+  (+0.006 pp on ImageNet-C); it motivated moving the memory to the logits.
+
+| Experiment | Notebook | Commit |
+|---|---|---|
+| E10 associative memory (negative) | `notebooks/10_memory_hippocampal/` | — |
+| E11 logit retrieval, ImageNet-C | `notebooks/11_retrieval_memory/` | — |
+| E12 Flowers retrieval + FT-clean baseline | `notebooks/12_flowers_retrieval/` | `0690905` |
+| E13 ImageNet-R | `notebooks/13_imagenet_r/` | `b8c8e7e` |
+| E14 CIFAR-10/100-C severity curve | `notebooks/14_cifar_c/` | `393eb82` |
+| E15 calibration control | `notebooks/15_calibration/` | `13caa11` |
+
+Detailed numbers are in each notebook's `insights.md`.
+
 ## Repository Layout
 
 - `src/dememte/models/dememte.py` — `DeMemteVQSA`, `VQSAFusion`, and public factories.
@@ -114,3 +153,7 @@ Gate-specific metrics such as `gate_mean`, `gate_raw`, `pareidolia_rate`, and pr
 ## Checkpoint Compatibility
 
 This migration intentionally breaks compatibility with legacy attractor/gate checkpoints. Public factories such as `make_dememte_e5()` and `make_dememte_variant()` now build `DeMemteVQSA`; old checkpoints should not be loaded into the new model.
+
+## License
+
+[CC BY-NC-SA 4.0](LICENSE): use and adapt with attribution, non-commercial only, derivatives under the same license.
