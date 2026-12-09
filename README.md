@@ -45,7 +45,7 @@ retrieval + temperature; ImageNet-C: 0.147 → 0.188 → **0.031**).
 Caveats:
 
 - Gains are relative to the **frozen** model. A ResNet18 fully fine-tuned with corruption
-  augmentation reaches 0.578 on Flowers-102-C, above retrieval (0.533).
+  augmentation reaches 0.578 on Flowers-102-C, above retrieval (0.532).
 - On CIFAR-10 (strong base, coarse classes) retrieval is neutral or harmful at every severity.
 - E10 (latent associative/Hopfield memory) was mechanically alive but neutral in accuracy
   (+0.006 pp on ImageNet-C); it motivated moving the memory to the logits.
@@ -54,7 +54,7 @@ Caveats:
 |---|---|---|
 | E10 associative memory (negative) | `notebooks/10_memory_hippocampal/` | `9b2c692` |
 | E11 logit retrieval, ImageNet-C | `notebooks/11_retrieval_memory/` | `a3d8d6c` |
-| E12 Flowers retrieval + FT-clean baseline | `notebooks/12_flowers_retrieval/` | `0690905` |
+| E12 Flowers retrieval + FT-clean baseline (E11 method on Flowers; the commit message says "E11") | `notebooks/12_flowers_retrieval/` | `0690905` |
 | E13 ImageNet-R | `notebooks/13_imagenet_r/` | `b8c8e7e` |
 | E14 CIFAR-10/100-C severity curve | `notebooks/14_cifar_c/` | `393eb82` |
 | E15 calibration control | `notebooks/15_calibration/` | `13caa11` |
