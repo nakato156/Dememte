@@ -52,13 +52,14 @@ Caveats:
 
 | Experiment | Notebook | Commit |
 |---|---|---|
-| E10 associative memory (negative) | `notebooks/10_memory_hippocampal/` | — |
-| E11 logit retrieval, ImageNet-C | `notebooks/11_retrieval_memory/` | — |
+| E10 associative memory (negative) | `notebooks/10_memory_hippocampal/` | `9b2c692` |
+| E11 logit retrieval, ImageNet-C | `notebooks/11_retrieval_memory/` | `a3d8d6c` |
 | E12 Flowers retrieval + FT-clean baseline | `notebooks/12_flowers_retrieval/` | `0690905` |
 | E13 ImageNet-R | `notebooks/13_imagenet_r/` | `b8c8e7e` |
 | E14 CIFAR-10/100-C severity curve | `notebooks/14_cifar_c/` | `393eb82` |
 | E15 calibration control | `notebooks/15_calibration/` | `13caa11` |
 
+Each experiment's commit is tagged (`e10-associative-memory` … `e15-calibration`; list them with `git tag -l 'e1*'`).
 Detailed numbers are in each notebook's `insights.md`.
 
 ## Repository Layout
